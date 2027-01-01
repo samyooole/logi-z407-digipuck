@@ -3,11 +3,11 @@
 use std::collections::VecDeque;
 
 use gpui::{
-    Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta,
-    ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, rgb,
+    Bounds, ClickEvent, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Render, Rgba,
+    ScrollDelta, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, rgb,
 };
-use logi_z407_digipuck::audio::spawn_audio_watcher;
+use logi_z407_digipuck::audio::{AudioRoute, spawn_audio_watcher};
 use logi_z407_digipuck::ble::{WorkerEvent, WorkerIntent, spawn_worker};
 use logi_z407_digipuck::macos;
 use logi_z407_digipuck::protocol::{Command, InputSource};
@@ -25,6 +25,22 @@ const GAUGE_END_DEG: f32 = 45.0;
 const GAUGE_CENTER_DEG: f32 = -90.0;
 const GAUGE_TICKS: usize = 15;
 
+const FONT_UI: &str = "Avenir Next";
+const FONT_MONO: &str = "Menlo";
+
+const COLOR_BG: u32 = 0x090c11;
+const COLOR_PANEL: u32 = 0x121722;
+const COLOR_PANEL_DEEP: u32 = 0x0b0f17;
+const COLOR_BORDER: u32 = 0x232c3c;
+const COLOR_TEXT: u32 = 0xf2f5fa;
+const COLOR_MUTED: u32 = 0x7f8da4;
+const COLOR_DIM: u32 = 0x536078;
+const COLOR_VOLUME: u32 = 0x5aa9ff;
+const COLOR_BASS: u32 = 0xff7ad9;
+const COLOR_GOOD: u32 = 0x39d98a;
+const COLOR_WARN: u32 = 0xffb020;
+const COLOR_BAD: u32 = 0xff5d5d;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DialMode {
     Volume,
@@ -36,6 +52,13 @@ impl DialMode {
         match self {
             Self::Volume => "Volume",
             Self::Bass => "Bass",
+        }
+    }
+
+    fn accent(self) -> Rgba {
+        match self {
+            Self::Volume => rgb(COLOR_VOLUME),
+            Self::Bass => rgb(COLOR_BASS),
         }
     }
 }
@@ -58,6 +81,7 @@ pub struct DigipuckApp {
     focus_handle: FocusHandle,
     pinned: bool,
     applied_initial_pin: bool,
+    show_debug: bool,
 }
 
 impl DigipuckApp {
@@ -88,6 +112,7 @@ impl DigipuckApp {
             focus_handle: cx.focus_handle(),
             pinned: true,
             applied_initial_pin: false,
+            show_debug: false,
         }
     }
 
@@ -105,9 +130,13 @@ impl DigipuckApp {
         self.log.truncate(MAX_LOG_LINES);
     }
 
+    fn send_intent(&mut self, intent: WorkerIntent) {
+        let _ = self.intents.send(intent);
+    }
+
     fn send_command(&mut self, command: Command) {
         if self.state.connection == ConnectionState::Ready {
-            let _ = self.intents.send(WorkerIntent::Command(command));
+            self.send_intent(WorkerIntent::Command(command));
         }
     }
 
@@ -247,6 +276,11 @@ impl DigipuckApp {
         self.push_log("Opened macOS Bluetooth settings".to_string());
         cx.notify();
     }
+
+    fn on_log_toggle(&mut self, _event: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.show_debug = !self.show_debug;
+        cx.notify();
+    }
 }
 
 fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
@@ -256,19 +290,28 @@ fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
 
 fn status_color(state: ConnectionState) -> Rgba {
     match state {
-        ConnectionState::Ready => rgb(0x39d98a),
+        ConnectionState::Ready => rgb(COLOR_GOOD),
         ConnectionState::Scanning
         | ConnectionState::Connecting
         | ConnectionState::Handshaking
-        | ConnectionState::Reconnecting => rgb(0x4da3ff),
-        ConnectionState::RemoteConnected => rgb(0xffb020),
+        | ConnectionState::Reconnecting => rgb(COLOR_VOLUME),
+        ConnectionState::RemoteConnected => rgb(COLOR_WARN),
+        ConnectionState::Disconnected => rgb(COLOR_DIM),
         ConnectionState::NoBluetooth
         | ConnectionState::PermissionDenied
-        | ConnectionState::Failed => rgb(0xff5d5d),
+        | ConnectionState::Failed => rgb(COLOR_BAD),
     }
 }
 
-fn action_button(
+fn section_label(text: &'static str) -> impl IntoElement {
+    div()
+        .font_family(FONT_MONO)
+        .text_xs()
+        .text_color(rgb(COLOR_MUTED))
+        .child(text)
+}
+
+fn pill_button(
     cx: &mut Context<DigipuckApp>,
     id: &'static str,
     label: &'static str,
@@ -278,18 +321,18 @@ fn action_button(
     pending: bool,
 ) -> impl IntoElement {
     let border_color = if pending {
-        rgb(0xffb020)
+        rgb(COLOR_WARN)
     } else if active {
-        rgb(0x39d98a)
+        rgb(COLOR_GOOD)
     } else {
-        rgb(0x2a3140)
+        rgb(COLOR_BORDER)
     };
     let background = if active {
-        rgb(0x17352b)
+        rgb(0x163329)
     } else if pending {
         rgb(0x3a2c12)
     } else {
-        rgb(0x1b2230)
+        rgb(0x18202e)
     };
 
     let button = div()
@@ -301,12 +344,16 @@ fn action_button(
         .rounded_md()
         .border_1()
         .border_color(border_color)
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_sm()
+        .text_color(rgb(COLOR_TEXT))
         .child(label.to_string());
 
     if enabled {
         button
             .bg(background)
-            .hover(|style| style.bg(rgb(0x263044)))
+            .hover(|style| style.bg(rgb(0x253148)))
             .on_click(cx.listener(
                 move |this: &mut DigipuckApp, _: &ClickEvent, _: &mut Window, cx| {
                     this.send_command(command);
@@ -314,7 +361,7 @@ fn action_button(
                 },
             ))
     } else {
-        button.bg(rgb(0x11151d)).opacity(0.4)
+        button.bg(rgb(0x11151d)).opacity(0.38)
     }
 }
 
@@ -325,25 +372,77 @@ fn mode_button(
     mode: DialMode,
     active: bool,
 ) -> impl IntoElement {
-    let button = div()
+    let accent = mode.accent();
+    div()
         .id(id)
         .flex()
+        .flex_1()
         .items_center()
         .justify_center()
         .p_2()
         .rounded_md()
         .border_1()
-        .border_color(if active { rgb(0x4da3ff) } else { rgb(0x2a3140) })
-        .bg(if active { rgb(0x162b45) } else { rgb(0x1b2230) })
-        .hover(|style| style.bg(rgb(0x263044)))
+        .border_color(if active { accent } else { rgb(COLOR_BORDER) })
+        .bg(if active {
+            with_alpha(accent, 0.18)
+        } else {
+            rgb(0x18202e)
+        })
+        .hover(|style| style.bg(rgb(0x253148)))
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_sm()
+        .text_color(if active { accent } else { rgb(COLOR_MUTED) })
         .child(label.to_string())
         .on_click(cx.listener(
             move |this: &mut DigipuckApp, _: &ClickEvent, _: &mut Window, cx| {
                 this.dial_mode = mode;
                 cx.notify();
             },
-        ));
-    button
+        ))
+}
+
+fn connection_button(
+    cx: &mut Context<DigipuckApp>,
+    connection: ConnectionState,
+) -> impl IntoElement {
+    let (label, intent, enabled) = match connection {
+        ConnectionState::Ready => ("Disconnect", WorkerIntent::Disconnect, true),
+        ConnectionState::Disconnected => ("Connect", WorkerIntent::Reconnect, true),
+        _ => ("Connecting", WorkerIntent::Reconnect, false),
+    };
+    let button = div()
+        .id("connection_action")
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(if connection == ConnectionState::Disconnected {
+            rgb(COLOR_VOLUME)
+        } else {
+            rgb(COLOR_BORDER)
+        })
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_sm()
+        .text_color(rgb(COLOR_TEXT))
+        .child(label);
+
+    if enabled {
+        button
+            .bg(rgb(0x18202e))
+            .hover(|style| style.bg(rgb(0x253148)))
+            .on_click(cx.listener(
+                move |this: &mut DigipuckApp, _: &ClickEvent, _: &mut Window, cx| {
+                    this.send_intent(intent.clone());
+                    cx.notify();
+                },
+            ))
+    } else {
+        button.bg(rgb(0x11151d)).opacity(0.45)
+    }
 }
 
 fn pin_button(cx: &mut Context<DigipuckApp>, pinned: bool) -> impl IntoElement {
@@ -355,11 +454,50 @@ fn pin_button(cx: &mut Context<DigipuckApp>, pinned: bool) -> impl IntoElement {
         .p_2()
         .rounded_md()
         .border_1()
-        .border_color(if pinned { rgb(0x39d98a) } else { rgb(0x2a3140) })
-        .bg(if pinned { rgb(0x17352b) } else { rgb(0x1b2230) })
-        .hover(|style| style.bg(rgb(0x263044)))
-        .child(if pinned { "Pin: On" } else { "Pin: Off" })
+        .border_color(if pinned {
+            rgb(COLOR_GOOD)
+        } else {
+            rgb(COLOR_BORDER)
+        })
+        .bg(if pinned { rgb(0x163329) } else { rgb(0x18202e) })
+        .hover(|style| style.bg(rgb(0x253148)))
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_sm()
+        .text_color(if pinned {
+            rgb(COLOR_GOOD)
+        } else {
+            rgb(COLOR_MUTED)
+        })
+        .child(if pinned { "Pinned" } else { "Pin" })
         .on_click(cx.listener(DigipuckApp::on_pin_toggle))
+}
+
+fn log_button(cx: &mut Context<DigipuckApp>, open: bool) -> impl IntoElement {
+    div()
+        .id("log_toggle")
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(if open {
+            rgb(COLOR_VOLUME)
+        } else {
+            rgb(COLOR_BORDER)
+        })
+        .bg(rgb(0x18202e))
+        .hover(|style| style.bg(rgb(0x253148)))
+        .font_family(FONT_MONO)
+        .text_xs()
+        .text_color(if open {
+            rgb(COLOR_VOLUME)
+        } else {
+            rgb(COLOR_MUTED)
+        })
+        .child("LOG")
+        .on_click(cx.listener(DigipuckApp::on_log_toggle))
 }
 
 fn bluetooth_button(cx: &mut Context<DigipuckApp>) -> impl IntoElement {
@@ -371,14 +509,18 @@ fn bluetooth_button(cx: &mut Context<DigipuckApp>) -> impl IntoElement {
         .p_2()
         .rounded_md()
         .border_1()
-        .border_color(rgb(0x2a3140))
-        .bg(rgb(0x1b2230))
-        .hover(|style| style.bg(rgb(0x263044)))
-        .child("Open Bluetooth settings")
+        .border_color(rgb(COLOR_BORDER))
+        .bg(rgb(0x18202e))
+        .hover(|style| style.bg(rgb(0x253148)))
+        .font_family(FONT_UI)
+        .font_weight(FontWeight::MEDIUM)
+        .text_sm()
+        .text_color(rgb(COLOR_TEXT))
+        .child("Bluetooth settings")
         .on_click(cx.listener(DigipuckApp::on_open_bluetooth))
 }
 
-fn level_block(title: &'static str, level: Level) -> impl IntoElement {
+fn level_card(title: &'static str, level: Level, accent: Rgba) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -386,15 +528,56 @@ fn level_block(title: &'static str, level: Level) -> impl IntoElement {
         .flex_1()
         .p_3()
         .rounded_md()
-        .bg(rgb(0x141923))
+        .bg(rgb(COLOR_PANEL))
         .border_1()
-        .border_color(rgb(0x2a3140))
-        .child(div().text_color(rgb(0x9aa7bd)).child(title))
-        .child(div().child(level.display()))
+        .border_color(rgb(COLOR_BORDER))
         .child(
             div()
-                .text_color(rgb(0x9aa7bd))
-                .child(level.confidence_label()),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(8.0)).rounded_full().bg(accent))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_xs()
+                        .text_color(rgb(COLOR_MUTED))
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .font_family(FONT_MONO)
+                .text_lg()
+                .text_color(rgb(COLOR_TEXT))
+                .child(level.display_compact()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .p_1()
+                        .rounded_md()
+                        .bg(rgb(0x1a2231))
+                        .font_family(FONT_MONO)
+                        .text_xs()
+                        .text_color(rgb(COLOR_MUTED))
+                        .child(level.confidence_label()),
+                )
+                .when(level.pending_delta != 0, |this| {
+                    this.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_xs()
+                            .text_color(rgb(COLOR_WARN))
+                            .child(format!("pending {:+}", level.pending_delta)),
+                    )
+                }),
         )
 }
 
@@ -539,7 +722,7 @@ fn paint_gauge(
                 end,
                 pending_end,
                 8.0,
-                rgb(0xffb020),
+                rgb(COLOR_WARN),
                 false,
             );
         }
@@ -568,8 +751,8 @@ fn paint_puck(
     bass: Level,
 ) {
     let center = bounds.center();
-    let ring_radius = 122.0;
-    let dim = rgb(0x1c2433);
+    let ring_radius = 114.0;
+    let dim = rgb(0x1a2230);
     let ring_dim = rgb(0x232c3d);
 
     paint_arc(
@@ -578,7 +761,7 @@ fn paint_puck(
         ring_radius,
         GAUGE_START_DEG,
         GAUGE_START_DEG + 360.0,
-        3.0,
+        2.5,
         ring_dim,
         false,
     );
@@ -592,7 +775,7 @@ fn paint_puck(
                 ring_radius,
                 GAUGE_START_DEG,
                 GAUGE_START_DEG + 360.0,
-                3.0,
+                2.5,
                 ring_color,
                 false,
             );
@@ -604,7 +787,7 @@ fn paint_puck(
                 ring_radius,
                 -90.0,
                 160.0,
-                3.0,
+                2.5,
                 ring_color,
                 true,
             );
@@ -616,7 +799,7 @@ fn paint_puck(
                 ring_radius,
                 -90.0,
                 160.0,
-                3.0,
+                2.5,
                 ring_color,
                 false,
             );
@@ -628,7 +811,7 @@ fn paint_puck(
                 ring_radius,
                 -90.0,
                 30.0,
-                3.0,
+                2.5,
                 ring_color,
                 false,
             );
@@ -638,11 +821,12 @@ fn paint_puck(
                 ring_radius,
                 90.0,
                 210.0,
-                3.0,
+                2.5,
                 ring_color,
                 false,
             );
         }
+        ConnectionState::Disconnected => {}
         ConnectionState::NoBluetooth
         | ConnectionState::PermissionDenied
         | ConnectionState::Failed => {
@@ -652,7 +836,7 @@ fn paint_puck(
                 ring_radius,
                 -60.0,
                 0.0,
-                3.0,
+                2.5,
                 ring_color,
                 false,
             );
@@ -662,7 +846,7 @@ fn paint_puck(
                 ring_radius,
                 120.0,
                 180.0,
-                3.0,
+                2.5,
                 ring_color,
                 false,
             );
@@ -674,25 +858,35 @@ fn paint_puck(
     paint_gauge(
         window,
         center,
+        96.0,
         102.0,
-        109.0,
-        116.0,
+        108.0,
         volume,
-        rgb(0x4da3ff),
+        rgb(COLOR_VOLUME),
         dim,
         volume_active,
     );
     paint_gauge(
         window,
         center,
-        72.0,
-        78.0,
-        84.0,
+        68.0,
+        73.0,
+        79.0,
         bass,
-        rgb(0xff7ad9),
+        rgb(COLOR_BASS),
         dim,
         bass_active,
     );
+}
+
+fn routing_dot(route: &AudioRoute) -> Rgba {
+    if route.z407_audio_is_default {
+        rgb(COLOR_GOOD)
+    } else if route.z407_audio_connected {
+        rgb(COLOR_WARN)
+    } else {
+        rgb(COLOR_DIM)
+    }
 }
 
 impl Render for DigipuckApp {
@@ -705,17 +899,12 @@ impl Render for DigipuckApp {
         let ready = connection == ConnectionState::Ready;
         let dial_mode = self.dial_mode;
         let pinned = self.pinned;
+        let show_debug = self.show_debug;
         let volume = self.state.volume;
         let bass = self.state.bass;
         let input = self.state.input;
         let pending_input = self.state.pending_input;
-
-        let input_label = input.map(|input| input.label()).unwrap_or("Unknown");
-        let pending_input_label = pending_input
-            .map(|input| format!(" (switching to {})", input.label()))
-            .unwrap_or_default();
-        let audio_output_label = self.state.audio_route.default_label();
-        let z407_audio_label = self.state.audio_route.z407_label();
+        let route = self.state.audio_route.clone();
         let warnings = self.state.warnings();
         let last = self.state.last_command.unwrap_or("None");
         let detail = self
@@ -729,76 +918,16 @@ impl Render for DigipuckApp {
             DialMode::Volume => volume,
             DialMode::Bass => bass,
         };
-
         let is_active = |target: InputSource| input == Some(target);
         let is_pending = |target: InputSource| pending_input == Some(target);
 
-        let volume_row = div()
+        let source_selector = div()
             .flex()
             .flex_row()
-            .gap_2()
             .items_center()
-            .child(div().w(px(70.0)).child("Volume"))
-            .child(action_button(
-                cx,
-                "volume_down",
-                "Vol -",
-                Command::VolumeDown,
-                ready,
-                false,
-                false,
-            ))
-            .child(action_button(
-                cx,
-                "volume_up",
-                "Vol +",
-                Command::VolumeUp,
-                ready,
-                false,
-                false,
-            ))
-            .child(action_button(
-                cx,
-                "play_pause",
-                "Play / Pause",
-                Command::PlayPause,
-                ready,
-                false,
-                false,
-            ));
-
-        let bass_row = div()
-            .flex()
-            .flex_row()
             .gap_2()
-            .items_center()
-            .child(div().w(px(70.0)).child("Bass"))
-            .child(action_button(
-                cx,
-                "bass_down",
-                "Bass -",
-                Command::BassDown,
-                ready,
-                false,
-                false,
-            ))
-            .child(action_button(
-                cx,
-                "bass_up",
-                "Bass +",
-                Command::BassUp,
-                ready,
-                false,
-                false,
-            ));
-
-        let input_row = div()
-            .flex()
-            .flex_row()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(70.0)).child("Input"))
-            .child(action_button(
+            .child(section_label("SOURCE"))
+            .child(pill_button(
                 cx,
                 "input_bluetooth",
                 "Bluetooth",
@@ -807,7 +936,7 @@ impl Render for DigipuckApp {
                 is_active(InputSource::Bluetooth),
                 is_pending(InputSource::Bluetooth),
             ))
-            .child(action_button(
+            .child(pill_button(
                 cx,
                 "input_aux",
                 "AUX",
@@ -816,7 +945,7 @@ impl Render for DigipuckApp {
                 is_active(InputSource::Aux),
                 is_pending(InputSource::Aux),
             ))
-            .child(action_button(
+            .child(pill_button(
                 cx,
                 "input_usb",
                 "USB",
@@ -826,74 +955,30 @@ impl Render for DigipuckApp {
                 is_pending(InputSource::Usb),
             ));
 
-        let extra_row = div()
+        let mode_segment = div()
             .flex()
             .flex_row()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(70.0)).child("Other"))
-            .child(action_button(
-                cx,
-                "previous",
-                "Prev",
-                Command::PreviousTrack,
-                ready,
-                false,
-                false,
-            ))
-            .child(action_button(
-                cx,
-                "next",
-                "Next",
-                Command::NextTrack,
-                ready,
-                false,
-                false,
-            ))
-            .child(action_button(
-                cx,
-                "pair",
-                "Pair",
-                Command::PairBluetooth,
-                ready,
-                false,
-                false,
-            ))
-            .child(action_button(
-                cx,
-                "sound_connect",
-                "Chime",
-                Command::SoundConnect,
-                ready,
-                false,
-                false,
-            ));
-
-        let mode_row = div()
-            .flex()
-            .flex_col()
-            .gap_2()
+            .w_full()
+            .gap_1()
             .child(mode_button(
                 cx,
                 "mode_volume",
-                "Dial: Volume",
+                "Volume",
                 DialMode::Volume,
                 dial_mode == DialMode::Volume,
             ))
             .child(mode_button(
                 cx,
                 "mode_bass",
-                "Dial: Bass",
+                "Bass",
                 DialMode::Bass,
                 dial_mode == DialMode::Bass,
-            ))
-            .child(pin_button(cx, pinned))
-            .child(bluetooth_button(cx));
+            ));
 
         let puck = div()
             .id("dial")
             .relative()
-            .size(px(260.0))
+            .size(px(240.0))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_dial_down))
             .on_mouse_move(cx.listener(Self::on_dial_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_dial_up))
@@ -920,45 +1005,150 @@ impl Render for DigipuckApp {
                     .gap_1()
                     .child(
                         div()
-                            .text_color(if dial_mode == DialMode::Volume {
-                                rgb(0x4da3ff)
-                            } else {
-                                rgb(0xff7ad9)
-                            })
-                            .child(dial_mode.label()),
+                            .font_family(FONT_MONO)
+                            .text_xs()
+                            .text_color(dial_mode.accent())
+                            .child(dial_mode.label().to_uppercase()),
                     )
-                    .child(div().text_xl().child(selected_level.display_compact()))
                     .child(
                         div()
+                            .font_family(FONT_MONO)
+                            .text_xl()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(COLOR_TEXT))
+                            .child(selected_level.display_compact()),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
                             .text_xs()
-                            .text_color(rgb(0x9aa7bd))
+                            .text_color(rgb(COLOR_MUTED))
                             .child(selected_level.confidence_label()),
                     )
                     .child(
                         div()
+                            .font_family(FONT_MONO)
                             .text_xs()
                             .text_color(if selected_level.pending_delta == 0 {
-                                rgb(0x9aa7bd)
+                                rgb(COLOR_DIM)
                             } else {
-                                rgb(0xffb020)
+                                rgb(COLOR_WARN)
                             })
                             .child(if selected_level.pending_delta == 0 {
-                                "No pending steps".to_string()
+                                "no pending steps".to_string()
                             } else {
-                                format!("Pending {:+} steps", selected_level.pending_delta)
+                                format!("pending {:+}", selected_level.pending_delta)
                             }),
                     ),
             );
 
-        let log_lines: Vec<String> = self.log.iter().take(10).cloned().collect();
+        let audio_panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .bg(rgb(COLOR_PANEL))
+            .border_1()
+            .border_color(rgb(COLOR_BORDER))
+            .child(section_label("MAC AUDIO"))
+            .child(
+                div()
+                    .font_family(FONT_UI)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_sm()
+                    .text_color(rgb(COLOR_TEXT))
+                    .child(route.default_label()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().size(px(7.0)).rounded_full().bg(routing_dot(&route)))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_xs()
+                            .text_color(rgb(COLOR_MUTED))
+                            .child(route.z407_label()),
+                    ),
+            )
+            .child(bluetooth_button(cx));
+
+        let side_panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap_2()
+            .child(section_label("DIAL TARGET"))
+            .child(mode_segment)
+            .child(audio_panel);
+
+        let transport_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(pill_button(
+                cx,
+                "previous",
+                "Prev",
+                Command::PreviousTrack,
+                ready,
+                false,
+                false,
+            ))
+            .child(pill_button(
+                cx,
+                "play_pause",
+                "Play / Pause",
+                Command::PlayPause,
+                ready,
+                false,
+                false,
+            ))
+            .child(pill_button(
+                cx,
+                "next",
+                "Next",
+                Command::NextTrack,
+                ready,
+                false,
+                false,
+            ))
+            .child(div().flex_1())
+            .child(pill_button(
+                cx,
+                "sound_connect",
+                "Chime",
+                Command::SoundConnect,
+                ready,
+                false,
+                false,
+            ))
+            .child(pill_button(
+                cx,
+                "pair",
+                "Pair",
+                Command::PairBluetooth,
+                ready,
+                false,
+                false,
+            ));
+
+        let log_lines: Vec<String> = self.log.iter().take(14).cloned().collect();
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .gap_3()
-            .bg(rgb(0x0b0d12))
-            .text_color(rgb(0xf5f7fa))
+            .bg(rgb(COLOR_BG))
+            .text_color(rgb(COLOR_TEXT))
+            .font_family(FONT_UI)
             .p_5()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -966,26 +1156,86 @@ impl Render for DigipuckApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(div().text_xl().child("Logi Z407 Digipuck"))
+                    .gap_2()
                     .child(
                         div()
                             .flex()
+                            .flex_row()
+                            .justify_between()
                             .items_center()
-                            .gap_2()
                             .child(
                                 div()
-                                    .size(px(10.0))
-                                    .rounded_full()
-                                    .bg(status_color(connection)),
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_family(FONT_UI)
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_2xl()
+                                            .child("Logi Z407"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_xs()
+                                            .text_color(rgb(COLOR_VOLUME))
+                                            .child("DIGIPUCK"),
+                                    ),
                             )
-                            .child(connection.label()),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(log_button(cx, show_debug))
+                                    .child(pin_button(cx, pinned)),
+                            ),
                     )
-                    .child(div().text_color(rgb(0x9aa7bd)).child(if detail.is_empty() {
-                        " ".to_string()
-                    } else {
-                        detail
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .size(px(9.0))
+                                            .rounded_full()
+                                            .bg(status_color(connection)),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_UI)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_lg()
+                                            .child(connection.label()),
+                                    )
+                                    .child(connection_button(cx, connection)),
+                            )
+                            .child(source_selector),
+                    )
+                    .when(
+                        !detail.is_empty() && connection != ConnectionState::Ready,
+                        |this| {
+                            this.child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_xs()
+                                    .text_color(rgb(COLOR_MUTED))
+                                    .child(detail.clone()),
+                            )
+                        },
+                    ),
             )
             .when(!warnings.is_empty(), |this| {
                 this.child(
@@ -995,14 +1245,17 @@ impl Render for DigipuckApp {
                         .gap_1()
                         .p_3()
                         .rounded_md()
-                        .bg(rgb(0x3a2c12))
+                        .bg(rgb(0x33260f))
                         .border_1()
-                        .border_color(rgb(0xffb020))
-                        .children(
-                            warnings
-                                .into_iter()
-                                .map(|warning| div().text_color(rgb(0xffe0a3)).child(warning)),
-                        ),
+                        .border_color(rgb(COLOR_WARN))
+                        .child(section_label("ROUTING"))
+                        .children(warnings.into_iter().map(|warning| {
+                            div()
+                                .font_family(FONT_UI)
+                                .text_sm()
+                                .text_color(rgb(0xffe0a3))
+                                .child(warning)
+                        })),
                 )
             })
             .child(
@@ -1010,77 +1263,81 @@ impl Render for DigipuckApp {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_center()
                     .gap_4()
                     .child(puck)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .w(px(180.0))
-                            .child(mode_row)
-                            .child(div().text_xs().text_color(rgb(0x9aa7bd)).child(
-                                "Drag the puck up or down. Click to play or pause. Scroll to step. Keys: arrows step, Tab switches dial, Space plays, 1/2/3 selects input.",
-                            )),
-                    ),
+                    .child(side_panel),
             )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .child(level_block("Volume", volume))
-                    .child(level_block("Bass", bass)),
+                    .child(level_card("VOLUME", volume, rgb(COLOR_VOLUME)))
+                    .child(level_card("BASS", bass, rgb(COLOR_BASS))),
             )
+            .child(transport_row)
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(0x141923))
-                    .border_1()
-                    .border_color(rgb(0x2a3140))
-                    .child(div().child(format!("Input: {input_label}{pending_input_label}")))
-                    .child(div().child(format!("Audio output: {audio_output_label}")))
-                    .child(div().child(format!("Z407 audio: {z407_audio_label}")))
-                    .child(div().child(format!("Last command: {last}"))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(0x10151e))
-                    .border_1()
-                    .border_color(rgb(0x2a3140))
-                    .child(div().text_color(rgb(0x9aa7bd)).child("Controls"))
-                    .child(volume_row)
-                    .child(bass_row)
-                    .child(input_row)
-                    .child(extra_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .flex_1()
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(0x080a0f))
-                    .border_1()
-                    .border_color(rgb(0x1c2230))
-                    .child(div().text_color(rgb(0x9aa7bd)).child("Debug log"))
-                    .children(
-                        log_lines
-                            .into_iter()
-                            .map(|line| div().text_color(rgb(0x8fa0b8)).child(line)),
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_xs()
+                            .text_color(rgb(COLOR_DIM))
+                            .child("ARROWS step / TAB dial / SPACE play / 1 2 3 source"),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_xs()
+                            .text_color(rgb(COLOR_DIM))
+                            .child(format!("last: {last}")),
                     ),
             )
+            .when(show_debug, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .right(px(20.0))
+                        .bottom(px(20.0))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_4()
+                        .rounded_md()
+                        .bg(rgb(COLOR_PANEL_DEEP))
+                        .border_1()
+                        .border_color(rgb(0x35445c))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .items_center()
+                                .child(section_label("DEBUG LOG"))
+                                .child(
+                                    div()
+                                        .id("close_log")
+                                        .p_1()
+                                        .font_family(FONT_MONO)
+                                        .text_xs()
+                                        .text_color(rgb(COLOR_VOLUME))
+                                        .child("CLOSE")
+                                        .on_click(cx.listener(Self::on_log_toggle)),
+                                ),
+                        )
+                        .children(log_lines.into_iter().map(|line| {
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_xs()
+                                .text_color(rgb(COLOR_MUTED))
+                                .child(line)
+                        })),
+                )
+            })
     }
 }

@@ -14,6 +14,9 @@ Milestones M0 to M3 are in place:
 - Pairing help with a button that opens macOS Bluetooth settings.
 - Floating window pin control and keyboard controls. Arrows step the dial, Tab
   switches volume and bass, Space plays or pauses, and 1, 2, 3 select an input.
+- A compact state-first layout with Avenir Next and Menlo typography, a source
+  selector beside the connection state, Disconnect and Connect actions, level
+  cards, an audio routing panel, and a collapsed debug log.
 
 - BLE worker with scan, connect, handshake, notification parsing, a coalescing
   command queue that sends one command at a time and waits for confirmation

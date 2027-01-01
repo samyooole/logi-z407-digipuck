@@ -17,6 +17,7 @@ pub enum ConnectionState {
     Handshaking,
     Ready,
     Reconnecting,
+    Disconnected,
     NoBluetooth,
     PermissionDenied,
     Failed,
@@ -31,6 +32,7 @@ impl ConnectionState {
             Self::Handshaking => "Handshaking",
             Self::Ready => "Connected",
             Self::Reconnecting => "Reconnecting",
+            Self::Disconnected => "Disconnected",
             Self::NoBluetooth => "Bluetooth unavailable",
             Self::PermissionDenied => "Bluetooth permission needed",
             Self::Failed => "Connection failed",
@@ -139,6 +141,12 @@ impl SpeakerState {
                         self.bass.reset();
                     }
                     self.last_error = None;
+                } else if state == ConnectionState::Disconnected {
+                    self.input = None;
+                    self.pending_input = None;
+                    self.volume.reset();
+                    self.bass.reset();
+                    self.last_error = None;
                 } else {
                     self.pending_input = None;
                     self.volume.pending_delta = 0;
@@ -226,11 +234,6 @@ impl SpeakerState {
                     "Z407 Bluetooth audio is connected, but macOS sends sound to {}. Select Logi Z407 as the sound output.",
                     route.default_label()
                 ));
-            }
-            None if self.connection == ConnectionState::Ready => {
-                warnings.push(
-                    "Select an input on the speaker to establish its source state.".to_string(),
-                );
             }
             _ => {}
         }
@@ -323,6 +326,21 @@ mod tests {
         state.apply(WorkerEvent::CommandConfirmed(Command::InputBluetooth));
         assert_eq!(state.input, Some(InputSource::Bluetooth));
         assert_eq!(state.pending_input, None);
+    }
+
+    #[test]
+    fn disconnect_resets_speaker_state() {
+        let mut state = ready_state();
+        state.input = Some(InputSource::Aux);
+        state.volume.steps = Some(3);
+        state.apply(WorkerEvent::Connection {
+            state: ConnectionState::Disconnected,
+            detail: None,
+        });
+        assert_eq!(state.connection, ConnectionState::Disconnected);
+        assert_eq!(state.input, None);
+        assert_eq!(state.volume.steps, None);
+        assert!(state.warnings().is_empty());
     }
 
     #[test]

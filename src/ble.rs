@@ -36,7 +36,15 @@ const MAX_BACKOFF: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub enum WorkerIntent {
     Command(Command),
+    Disconnect,
     Reconnect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOutcome {
+    LinkLost,
+    UserDisconnect,
+    UserReconnect,
 }
 
 /// An event from the BLE worker to the UI.
@@ -114,22 +122,71 @@ async fn run_worker(
     event_tx: UnboundedSender<WorkerEvent>,
 ) {
     let mut backoff = MIN_BACKOFF;
+    let mut paused = false;
     loop {
+        if paused {
+            emit_connection(
+                &event_tx,
+                ConnectionState::Disconnected,
+                Some("Disconnected. Press Connect to resume.".to_string()),
+            );
+            match intent_rx.recv().await {
+                Some(WorkerIntent::Reconnect) => {
+                    paused = false;
+                    backoff = MIN_BACKOFF;
+                    emit_log(&event_tx, "Reconnect requested by UI");
+                    continue;
+                }
+                Some(WorkerIntent::Command(command)) => {
+                    emit_log(
+                        &event_tx,
+                        format!("Ignored {} while disconnected", command.label()),
+                    );
+                    continue;
+                }
+                Some(WorkerIntent::Disconnect) => continue,
+                None => break,
+            }
+        }
+
         emit_connection(&event_tx, ConnectionState::Scanning, None);
 
         match find_speaker(&event_tx).await {
             Ok(Some((_adapter, peripheral))) => {
                 backoff = MIN_BACKOFF;
-                match run_session(&peripheral, &mut intent_rx, &event_tx).await {
-                    Ok(()) => emit_log(&event_tx, "Control session ended"),
-                    Err(error) => emit_log(&event_tx, format!("Control session error: {error:#}")),
-                }
+                let outcome = run_session(&peripheral, &mut intent_rx, &event_tx).await;
                 peripheral.disconnect().await.ok();
-                emit_connection(
-                    &event_tx,
-                    ConnectionState::Reconnecting,
-                    Some("Link lost. Scanning again.".to_string()),
-                );
+                match outcome {
+                    Ok(SessionOutcome::UserDisconnect) => {
+                        emit_log(&event_tx, "Disconnected by UI");
+                        paused = true;
+                        continue;
+                    }
+                    Ok(SessionOutcome::UserReconnect) => {
+                        emit_log(&event_tx, "Reconnect requested by UI");
+                        emit_connection(
+                            &event_tx,
+                            ConnectionState::Reconnecting,
+                            Some("Reconnecting.".to_string()),
+                        );
+                    }
+                    Ok(SessionOutcome::LinkLost) => {
+                        emit_log(&event_tx, "Control session ended");
+                        emit_connection(
+                            &event_tx,
+                            ConnectionState::Reconnecting,
+                            Some("Link lost. Scanning again.".to_string()),
+                        );
+                    }
+                    Err(error) => {
+                        emit_log(&event_tx, format!("Control session error: {error:#}"));
+                        emit_connection(
+                            &event_tx,
+                            ConnectionState::Reconnecting,
+                            Some("Link lost. Scanning again.".to_string()),
+                        );
+                    }
+                }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             Ok(None) => {
@@ -223,7 +280,7 @@ async fn run_session(
     peripheral: &Peripheral,
     intent_rx: &mut UnboundedReceiver<WorkerIntent>,
     event_tx: &UnboundedSender<WorkerEvent>,
-) -> Result<()> {
+) -> Result<SessionOutcome> {
     let command_uuid = Uuid::parse_str(COMMAND_UUID)?;
     let response_uuid = Uuid::parse_str(RESPONSE_UUID)?;
 
@@ -433,7 +490,7 @@ async fn connected_loop<S>(
     notifications: &mut S,
     intent_rx: &mut UnboundedReceiver<WorkerIntent>,
     event_tx: &UnboundedSender<WorkerEvent>,
-) -> Result<()>
+) -> Result<SessionOutcome>
 where
     S: futures::Stream<Item = ValueNotification> + Unpin,
 {
@@ -467,7 +524,7 @@ where
             _ = ticker.tick() => {
                 if !peripheral.is_connected().await.unwrap_or(false) {
                     emit_log(event_tx, "BLE link disconnected");
-                    return Ok(());
+                    return Ok(SessionOutcome::LinkLost);
                 }
                 if let Some(waiting) = in_flight.as_ref() {
                     if waiting.sent_at.elapsed() >= COMMAND_TIMEOUT {
@@ -501,7 +558,7 @@ where
                     Some(_) => {}
                     None => {
                         emit_log(event_tx, "Notification stream ended");
-                        return Ok(());
+                        return Ok(SessionOutcome::LinkLost);
                     }
                 }
             }
@@ -518,11 +575,13 @@ where
                         }
                         emit_pending(event_tx, &queue, in_flight.as_ref());
                     }
-                    Some(WorkerIntent::Reconnect) => {
-                        emit_log(event_tx, "Reconnect requested by UI");
-                        return Ok(());
+                    Some(WorkerIntent::Disconnect) => {
+                        return Ok(SessionOutcome::UserDisconnect);
                     }
-                    None => return Ok(()),
+                    Some(WorkerIntent::Reconnect) => {
+                        return Ok(SessionOutcome::UserReconnect);
+                    }
+                    None => return Ok(SessionOutcome::LinkLost),
                 }
             }
         }
