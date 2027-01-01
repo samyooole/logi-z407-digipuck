@@ -86,14 +86,6 @@ impl Level {
             None => "Unknown".to_string(),
         }
     }
-
-    pub fn confidence_label(&self) -> &'static str {
-        match self.confidence {
-            LevelConfidence::Unknown => "Unknown",
-            LevelConfidence::EstimatedSinceConnect => "Estimated since connect",
-            LevelConfidence::Calibrated => "Calibrated",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

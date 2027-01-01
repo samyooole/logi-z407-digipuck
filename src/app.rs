@@ -553,32 +553,15 @@ fn level_card(title: &'static str, level: Level, accent: Rgba) -> impl IntoEleme
                 .text_color(rgb(COLOR_TEXT))
                 .child(level.display_compact()),
         )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .p_1()
-                        .rounded_md()
-                        .bg(rgb(0x1a2231))
-                        .font_family(FONT_MONO)
-                        .text_xs()
-                        .text_color(rgb(COLOR_MUTED))
-                        .child(level.confidence_label()),
-                )
-                .when(level.pending_delta != 0, |this| {
-                    this.child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_xs()
-                            .text_color(rgb(COLOR_WARN))
-                            .child(format!("pending {:+}", level.pending_delta)),
-                    )
-                }),
-        )
+        .when(level.pending_delta != 0, |this| {
+            this.child(
+                div()
+                    .font_family(FONT_MONO)
+                    .text_xs()
+                    .text_color(rgb(COLOR_WARN))
+                    .child(format!("pending {:+}", level.pending_delta)),
+            )
+        })
 }
 
 fn arc_path(
@@ -1018,28 +1001,15 @@ impl Render for DigipuckApp {
                             .text_color(rgb(COLOR_TEXT))
                             .child(selected_level.display_compact()),
                     )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_xs()
-                            .text_color(rgb(COLOR_MUTED))
-                            .child(selected_level.confidence_label()),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_xs()
-                            .text_color(if selected_level.pending_delta == 0 {
-                                rgb(COLOR_DIM)
-                            } else {
-                                rgb(COLOR_WARN)
-                            })
-                            .child(if selected_level.pending_delta == 0 {
-                                "no pending steps".to_string()
-                            } else {
-                                format!("pending {:+}", selected_level.pending_delta)
-                            }),
-                    ),
+                    .when(selected_level.pending_delta != 0, |this| {
+                        this.child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_xs()
+                                .text_color(rgb(COLOR_WARN))
+                                .child(format!("pending {:+}", selected_level.pending_delta)),
+                        )
+                    }),
             );
 
         let audio_panel = div()
@@ -1149,7 +1119,10 @@ impl Render for DigipuckApp {
             .bg(rgb(COLOR_BG))
             .text_color(rgb(COLOR_TEXT))
             .font_family(FONT_UI)
-            .p_5()
+            .pt(px(44.0))
+            .pl(px(28.0))
+            .pr(px(28.0))
+            .pb(px(24.0))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
@@ -1301,9 +1274,9 @@ impl Render for DigipuckApp {
                 this.child(
                     div()
                         .absolute()
-                        .left(px(20.0))
-                        .right(px(20.0))
-                        .bottom(px(20.0))
+                        .left(px(28.0))
+                        .right(px(28.0))
+                        .bottom(px(24.0))
                         .flex()
                         .flex_col()
                         .gap_1()

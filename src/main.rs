@@ -10,7 +10,7 @@ use crate::app::DigipuckApp;
 
 fn main() {
     Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(560.0), px(700.0)), cx);
+        let bounds = Bounds::centered(None, size(px(560.0), px(720.0)), cx);
         let _window = cx
             .open_window(
                 WindowOptions {
@@ -18,7 +18,7 @@ fn main() {
                     titlebar: Some(TitlebarOptions {
                         title: Some("Logi Z407 Digipuck".into()),
                         appears_transparent: true,
-                        traffic_light_position: Some(point(px(484.0), px(18.0))),
+                        traffic_light_position: Some(point(px(480.0), px(18.0))),
                     }),
                     is_resizable: false,
                     ..Default::default()
