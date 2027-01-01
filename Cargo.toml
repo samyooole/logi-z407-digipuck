@@ -1,0 +1,14 @@
+[package]
+name = "logi-z407-digipuck"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+default-run = "logi-z407-digipuck"
+
+[dependencies]
+anyhow = "1"
+btleplug = "0.13.7"
+futures = "0.3"
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+uuid = "1"
