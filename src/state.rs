@@ -166,13 +166,6 @@ impl SpeakerState {
                 if let Some(source) = command.input_source() {
                     self.pending_input = Some(source);
                 }
-                match command {
-                    Command::VolumeUp => self.volume.pending_delta += 1,
-                    Command::VolumeDown => self.volume.pending_delta -= 1,
-                    Command::BassUp => self.bass.pending_delta += 1,
-                    Command::BassDown => self.bass.pending_delta -= 1,
-                    _ => {}
-                }
             }
             WorkerEvent::CommandConfirmed(command) => {
                 if let Some(source) = command.input_source() {
@@ -182,22 +175,10 @@ impl SpeakerState {
                     }
                 }
                 match command {
-                    Command::VolumeUp => {
-                        self.volume.pending_delta -= 1;
-                        self.volume.confirm_step(1);
-                    }
-                    Command::VolumeDown => {
-                        self.volume.pending_delta += 1;
-                        self.volume.confirm_step(-1);
-                    }
-                    Command::BassUp => {
-                        self.bass.pending_delta -= 1;
-                        self.bass.confirm_step(1);
-                    }
-                    Command::BassDown => {
-                        self.bass.pending_delta += 1;
-                        self.bass.confirm_step(-1);
-                    }
+                    Command::VolumeUp => self.volume.confirm_step(1),
+                    Command::VolumeDown => self.volume.confirm_step(-1),
+                    Command::BassUp => self.bass.confirm_step(1),
+                    Command::BassDown => self.bass.confirm_step(-1),
                     _ => {}
                 }
             }
@@ -207,14 +188,11 @@ impl SpeakerState {
                         self.pending_input = None;
                     }
                 }
-                match command {
-                    Command::VolumeUp => self.volume.pending_delta -= 1,
-                    Command::VolumeDown => self.volume.pending_delta += 1,
-                    Command::BassUp => self.bass.pending_delta -= 1,
-                    Command::BassDown => self.bass.pending_delta += 1,
-                    _ => {}
-                }
                 self.last_error = Some(format!("{} timed out", command.label()));
+            }
+            WorkerEvent::PendingSteps { volume, bass } => {
+                self.volume.pending_delta = volume;
+                self.bass.pending_delta = bass;
             }
             WorkerEvent::Log(_) => {}
         }
@@ -261,9 +239,11 @@ mod tests {
     #[test]
     fn confirmation_counts_steps_once() {
         let mut state = ready_state();
+        state.apply(WorkerEvent::PendingSteps { volume: 1, bass: 0 });
         state.apply(WorkerEvent::CommandSent(Command::VolumeUp));
         assert_eq!(state.volume.pending_delta, 1);
         state.apply(WorkerEvent::CommandConfirmed(Command::VolumeUp));
+        state.apply(WorkerEvent::PendingSteps { volume: 0, bass: 0 });
         assert_eq!(state.volume.pending_delta, 0);
         assert_eq!(state.volume.steps, Some(1));
         state.apply(WorkerEvent::CommandSent(Command::VolumeDown));
@@ -274,9 +254,11 @@ mod tests {
     #[test]
     fn timeout_does_not_count_step() {
         let mut state = ready_state();
+        state.apply(WorkerEvent::PendingSteps { volume: 0, bass: 1 });
         state.apply(WorkerEvent::CommandSent(Command::BassUp));
         assert_eq!(state.bass.pending_delta, 1);
         state.apply(WorkerEvent::CommandTimeout(Command::BassUp));
+        state.apply(WorkerEvent::PendingSteps { volume: 0, bass: 0 });
         assert_eq!(state.bass.pending_delta, 0);
         assert_eq!(state.bass.steps, None);
         assert!(state.last_error.is_some());

@@ -25,8 +25,9 @@ use crate::state::ConnectionState;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(8);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(1500);
-const COMMAND_INTERVAL: Duration = Duration::from_millis(35);
-const MAX_QUEUED_COMMANDS: usize = 64;
+const DRAIN_TICK: Duration = Duration::from_millis(10);
+const MAX_QUEUED_DISCRETE: usize = 16;
+const MAX_QUEUED_STEPS: i32 = 60;
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
@@ -51,6 +52,10 @@ pub enum WorkerEvent {
     CommandSent(Command),
     CommandConfirmed(Command),
     CommandTimeout(Command),
+    PendingSteps {
+        volume: i32,
+        bass: i32,
+    },
     Log(String),
 }
 
@@ -67,6 +72,9 @@ impl WorkerEvent {
             Self::CommandSent(command) => format!("sent: {}", command.label()),
             Self::CommandConfirmed(command) => format!("confirmed: {}", command.label()),
             Self::CommandTimeout(command) => format!("timeout: {}", command.label()),
+            Self::PendingSteps { volume, bass } => {
+                format!("pending steps: volume {volume:+}, bass {bass:+}")
+            }
             Self::Log(message) => message.clone(),
         }
     }
@@ -332,6 +340,85 @@ struct PendingCommand {
     sent_at: Instant,
 }
 
+/// Coalescing queue for commands that wait for their turn.
+///
+/// Relative volume and bass steps keep a net count, so a fast drag down and up
+/// cancels out instead of replaying stale steps. The worker sends one command
+/// at a time and waits for its confirmation before it sends the next.
+#[derive(Debug, Default)]
+struct CommandQueue {
+    discrete: VecDeque<Command>,
+    volume: i32,
+    bass: i32,
+}
+
+impl CommandQueue {
+    fn push(&mut self, command: Command) -> bool {
+        match command {
+            Command::VolumeUp => {
+                self.volume = (self.volume + 1).clamp(-MAX_QUEUED_STEPS, MAX_QUEUED_STEPS);
+                true
+            }
+            Command::VolumeDown => {
+                self.volume = (self.volume - 1).clamp(-MAX_QUEUED_STEPS, MAX_QUEUED_STEPS);
+                true
+            }
+            Command::BassUp => {
+                self.bass = (self.bass + 1).clamp(-MAX_QUEUED_STEPS, MAX_QUEUED_STEPS);
+                true
+            }
+            Command::BassDown => {
+                self.bass = (self.bass - 1).clamp(-MAX_QUEUED_STEPS, MAX_QUEUED_STEPS);
+                true
+            }
+            _ => {
+                if self.discrete.len() >= MAX_QUEUED_DISCRETE {
+                    false
+                } else {
+                    self.discrete.push_back(command);
+                    true
+                }
+            }
+        }
+    }
+
+    fn next(&mut self) -> Option<Command> {
+        if let Some(command) = self.discrete.pop_front() {
+            return Some(command);
+        }
+        if self.volume != 0 {
+            if self.volume > 0 {
+                self.volume -= 1;
+                return Some(Command::VolumeUp);
+            }
+            self.volume += 1;
+            return Some(Command::VolumeDown);
+        }
+        if self.bass != 0 {
+            if self.bass > 0 {
+                self.bass -= 1;
+                return Some(Command::BassUp);
+            }
+            self.bass += 1;
+            return Some(Command::BassDown);
+        }
+        None
+    }
+
+    fn pending_totals(&self, in_flight: Option<Command>) -> (i32, i32) {
+        let mut volume = self.volume;
+        let mut bass = self.bass;
+        match in_flight {
+            Some(Command::VolumeUp) => volume += 1,
+            Some(Command::VolumeDown) => volume -= 1,
+            Some(Command::BassUp) => bass += 1,
+            Some(Command::BassDown) => bass -= 1,
+            _ => {}
+        }
+        (volume, bass)
+    }
+}
+
 async fn connected_loop<S>(
     peripheral: &Peripheral,
     command_char: &Characteristic,
@@ -343,49 +430,50 @@ async fn connected_loop<S>(
 where
     S: futures::Stream<Item = ValueNotification> + Unpin,
 {
-    let mut pending: VecDeque<PendingCommand> = VecDeque::new();
-    let mut queued: VecDeque<Command> = VecDeque::new();
+    let mut queue = CommandQueue::default();
+    let mut in_flight: Option<PendingCommand> = None;
     let mut ticker = tokio::time::interval(Duration::from_millis(200));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut write_ticker = tokio::time::interval(COMMAND_INTERVAL);
-    write_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut drain_ticker = tokio::time::interval(DRAIN_TICK);
+    drain_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
-            _ = write_ticker.tick() => {
-                if let Some(command) = queued.pop_front() {
-                    if let Err(error) = write_command(peripheral, command_char, command).await {
-                        emit_log(event_tx, format!("Write failed: {error:#}"));
-                        return Err(error);
-                    }
-                    let _ = event_tx.send(WorkerEvent::CommandSent(command));
-                    pending.push_back(PendingCommand {
-                        command,
-                        sent_at: Instant::now(),
-                    });
+            _ = drain_ticker.tick() => {
+                if in_flight.is_some() {
+                    continue;
                 }
+                let Some(command) = queue.next() else {
+                    continue;
+                };
+                if let Err(error) = write_command(peripheral, command_char, command).await {
+                    emit_log(event_tx, format!("Write failed: {error:#}"));
+                    return Err(error);
+                }
+                let _ = event_tx.send(WorkerEvent::CommandSent(command));
+                in_flight = Some(PendingCommand {
+                    command,
+                    sent_at: Instant::now(),
+                });
+                emit_pending(event_tx, &queue, in_flight.as_ref());
             }
             _ = ticker.tick() => {
                 if !peripheral.is_connected().await.unwrap_or(false) {
                     emit_log(event_tx, "BLE link disconnected");
                     return Ok(());
                 }
-                let mut timed_out = Vec::new();
-                pending.retain(|waiting| {
+                if let Some(waiting) = in_flight.as_ref() {
                     if waiting.sent_at.elapsed() >= COMMAND_TIMEOUT {
-                        timed_out.push(waiting.command);
-                        false
-                    } else {
-                        true
+                        let command = waiting.command;
+                        in_flight = None;
+                        emit_connection(
+                            event_tx,
+                            ConnectionState::Ready,
+                            Some(format!("No confirmation for {}", command.label())),
+                        );
+                        let _ = event_tx.send(WorkerEvent::CommandTimeout(command));
+                        emit_pending(event_tx, &queue, in_flight.as_ref());
                     }
-                });
-                for command in timed_out {
-                    emit_connection(
-                        event_tx,
-                        ConnectionState::Ready,
-                        Some(format!("No confirmation for {}", command.label())),
-                    );
-                    let _ = event_tx.send(WorkerEvent::CommandTimeout(command));
                 }
             }
             notification = notifications.next() => {
@@ -393,13 +481,14 @@ where
                     Some(notification) if notification.uuid == response_uuid => {
                         let parsed = protocol::parse_response(&notification.value);
                         emit_response(event_tx, notification.value.clone(), parsed.clone());
-                        if let Some(index) = pending
-                            .iter()
-                            .position(|waiting| parsed.confirms(waiting.command))
-                        {
-                            if let Some(waiting) = pending.remove(index) {
-                                let _ = event_tx.send(WorkerEvent::CommandConfirmed(waiting.command));
-                            }
+                        let matched = in_flight
+                            .as_ref()
+                            .map(|waiting| parsed.confirms(waiting.command))
+                            .unwrap_or(false);
+                        if matched {
+                            let waiting = in_flight.take().expect("in flight command exists");
+                            let _ = event_tx.send(WorkerEvent::CommandConfirmed(waiting.command));
+                            emit_pending(event_tx, &queue, in_flight.as_ref());
                         }
                     }
                     Some(_) => {}
@@ -416,11 +505,11 @@ where
                             emit_log(event_tx, "Ignored handshake command from UI");
                             continue;
                         }
-                        if queued.len() >= MAX_QUEUED_COMMANDS {
+                        if !queue.push(command) {
                             emit_log(event_tx, format!("Command queue full, dropped {}", command.label()));
                             continue;
                         }
-                        queued.push_back(command);
+                        emit_pending(event_tx, &queue, in_flight.as_ref());
                     }
                     Some(WorkerIntent::Reconnect) => {
                         emit_log(event_tx, "Reconnect requested by UI");
@@ -431,6 +520,15 @@ where
             }
         }
     }
+}
+
+fn emit_pending(
+    event_tx: &UnboundedSender<WorkerEvent>,
+    queue: &CommandQueue,
+    in_flight: Option<&PendingCommand>,
+) {
+    let (volume, bass) = queue.pending_totals(in_flight.map(|waiting| waiting.command));
+    let _ = event_tx.send(WorkerEvent::PendingSteps { volume, bass });
 }
 
 async fn write_command(
@@ -493,5 +591,41 @@ mod tests {
     fn classifies_missing_adapter() {
         let error = anyhow!("No Bluetooth adapter found");
         assert_eq!(classify_error(&error), ConnectionState::NoBluetooth);
+    }
+
+    #[test]
+    fn queue_nets_opposite_volume_steps() {
+        let mut queue = CommandQueue::default();
+        for _ in 0..5 {
+            assert!(queue.push(Command::VolumeDown));
+        }
+        for _ in 0..2 {
+            assert!(queue.push(Command::VolumeUp));
+        }
+        assert_eq!(queue.pending_totals(None), (-3, 0));
+        assert_eq!(queue.next(), Some(Command::VolumeDown));
+        assert_eq!(queue.next(), Some(Command::VolumeDown));
+        assert_eq!(queue.next(), Some(Command::VolumeDown));
+        assert_eq!(queue.next(), None);
+    }
+
+    #[test]
+    fn queue_keeps_discrete_commands_in_order() {
+        let mut queue = CommandQueue::default();
+        assert!(queue.push(Command::InputAux));
+        assert!(queue.push(Command::VolumeUp));
+        assert!(queue.push(Command::PairBluetooth));
+        assert_eq!(queue.next(), Some(Command::InputAux));
+        assert_eq!(queue.next(), Some(Command::PairBluetooth));
+        assert_eq!(queue.next(), Some(Command::VolumeUp));
+        assert_eq!(queue.next(), None);
+    }
+
+    #[test]
+    fn pending_totals_include_in_flight_command() {
+        let mut queue = CommandQueue::default();
+        queue.push(Command::BassDown);
+        queue.push(Command::BassDown);
+        assert_eq!(queue.pending_totals(Some(Command::BassDown)), (0, -3));
     }
 }

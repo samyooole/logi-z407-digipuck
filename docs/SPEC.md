@@ -333,10 +333,12 @@ handles one connection at a time. It discovers services after connect and
 checks that the command and response characteristics exist. It subscribes to
 notifications before the handshake.
 
-The command queue holds at most one handshake step and a small burst of
-relative steps. The worker drops coalesced steps only when the UI already
-counted them and the queue exceeds its bound. The queue never drops handshake
-writes, input switches, pairing, or factory reset.
+The command queue keeps a net step count for volume and bass. Opposite steps
+cancel before they reach the speaker, so a fast drag down and back up does not
+replay stale steps. The worker sends one command at a time and waits for its
+confirmation or timeout before it drains the next command. Relative steps have
+a bound of 60 in each direction and discrete commands have a bound of 16. The
+queue never drops handshake writes.
 
 ### Reconnect rules
 

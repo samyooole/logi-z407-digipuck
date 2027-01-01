@@ -8,8 +8,9 @@ Read [docs/SPEC.md](docs/SPEC.md) for the product and technical specification.
 
 Milestones M0 to M2 are in place:
 
-- BLE worker with scan, connect, handshake, notification parsing, paced command
-  sends, confirmation matching, command timeouts, and reconnect.
+- BLE worker with scan, connect, handshake, notification parsing, a coalescing
+  command queue that sends one command at a time and waits for confirmation
+  before draining the next step, command timeouts, and reconnect.
 - State reducer with unknown and estimated level tracking.
 - GPUI window with a dial puck. Drag up or down to step the selected level,
   click to play or pause, and scroll to step in smaller amounts. Volume and

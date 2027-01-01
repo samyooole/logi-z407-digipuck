@@ -839,6 +839,20 @@ impl Render for DigipuckApp {
                             .text_xs()
                             .text_color(rgb(0x9aa7bd))
                             .child(selected_level.confidence_label()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if selected_level.pending_delta == 0 {
+                                rgb(0x9aa7bd)
+                            } else {
+                                rgb(0xffb020)
+                            })
+                            .child(if selected_level.pending_delta == 0 {
+                                "No pending steps".to_string()
+                            } else {
+                                format!("Pending {:+} steps", selected_level.pending_delta)
+                            }),
                     ),
             );
 
