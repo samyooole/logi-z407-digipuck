@@ -6,7 +6,14 @@ Read [docs/SPEC.md](docs/SPEC.md) for the product and technical specification.
 
 ## Current state
 
-Milestones M0 to M2 are in place:
+Milestones M0 to M3 are in place:
+
+- macOS audio route reader through CoreAudio. The window shows the default
+  output device and the Z407 Bluetooth audio state, and warns when the speaker
+  source and Mac output conflict.
+- Pairing help with a button that opens macOS Bluetooth settings.
+- Floating window pin control and keyboard controls. Arrows step the dial, Tab
+  switches volume and bass, Space plays or pauses, and 1, 2, 3 select an input.
 
 - BLE worker with scan, connect, handshake, notification parsing, a coalescing
   command queue that sends one command at a time and waits for confirmation

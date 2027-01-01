@@ -19,6 +19,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::audio::AudioRoute;
 use crate::protocol::{self, COMMAND_UUID, Command, RESPONSE_UUID, Response, SERVICE_UUID};
 use crate::state::ConnectionState;
 
@@ -56,6 +57,7 @@ pub enum WorkerEvent {
         volume: i32,
         bass: i32,
     },
+    AudioRoute(AudioRoute),
     Log(String),
 }
 
@@ -75,6 +77,11 @@ impl WorkerEvent {
             Self::PendingSteps { volume, bass } => {
                 format!("pending steps: volume {volume:+}, bass {bass:+}")
             }
+            Self::AudioRoute(route) => format!(
+                "audio output: {}; Z407 audio: {}",
+                route.default_label(),
+                route.z407_label()
+            ),
             Self::Log(message) => message.clone(),
         }
     }

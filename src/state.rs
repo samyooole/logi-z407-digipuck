@@ -4,6 +4,7 @@
 //! at connect time. Values in this model are inferred from command
 //! confirmations and status updates until the firmware exposes a query command.
 
+use crate::audio::AudioRoute;
 use crate::ble::WorkerEvent;
 use crate::protocol::{Command, InputSource, Response};
 
@@ -99,7 +100,7 @@ pub struct SpeakerState {
     pub connection_detail: Option<String>,
     pub input: Option<InputSource>,
     pub pending_input: Option<InputSource>,
-    pub audio_route: Option<InputSource>,
+    pub audio_route: AudioRoute,
     pub volume: Level,
     pub bass: Level,
     pub last_command: Option<&'static str>,
@@ -113,7 +114,7 @@ impl Default for SpeakerState {
             connection_detail: None,
             input: None,
             pending_input: None,
-            audio_route: None,
+            audio_route: AudioRoute::default(),
             volume: Level::unknown(),
             bass: Level::unknown(),
             last_command: None,
@@ -194,8 +195,46 @@ impl SpeakerState {
                 self.volume.pending_delta = volume;
                 self.bass.pending_delta = bass;
             }
+            WorkerEvent::AudioRoute(route) => {
+                self.audio_route = route;
+            }
             WorkerEvent::Log(_) => {}
         }
+    }
+
+    /// Derive user-facing warnings from speaker source and macOS audio route.
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let route = &self.audio_route;
+        match self.input {
+            Some(InputSource::Aux | InputSource::Usb) if route.z407_audio_is_default => {
+                let source = self.input.map(|input| input.label()).unwrap_or("wired");
+                warnings.push(format!(
+                    "macOS sends audio to the Z407 over Bluetooth, but the speaker input is {source}. Switch the speaker to Bluetooth or select the wired output on the Mac."
+                ));
+            }
+            Some(InputSource::Bluetooth) if !route.z407_audio_connected => {
+                warnings.push(
+                    "The speaker expects Bluetooth audio, but macOS has no Z407 audio device. Run Pair and pair the Z407 in Bluetooth settings."
+                        .to_string(),
+                );
+            }
+            Some(InputSource::Bluetooth)
+                if route.z407_audio_connected && !route.z407_audio_is_default =>
+            {
+                warnings.push(format!(
+                    "Z407 Bluetooth audio is connected, but macOS sends sound to {}. Select Logi Z407 as the sound output.",
+                    route.default_label()
+                ));
+            }
+            None if self.connection == ConnectionState::Ready => {
+                warnings.push(
+                    "Select an input on the speaker to establish its source state.".to_string(),
+                );
+            }
+            _ => {}
+        }
+        warnings
     }
 }
 
@@ -284,5 +323,45 @@ mod tests {
         state.apply(WorkerEvent::CommandConfirmed(Command::InputBluetooth));
         assert_eq!(state.input, Some(InputSource::Bluetooth));
         assert_eq!(state.pending_input, None);
+    }
+
+    #[test]
+    fn warns_when_wired_source_conflicts_with_bluetooth_output() {
+        let mut state = ready_state();
+        state.input = Some(InputSource::Aux);
+        state.audio_route = AudioRoute {
+            default_output_name: Some("Logi Z407".to_string()),
+            default_transport: Some("Bluetooth".to_string()),
+            z407_audio_connected: true,
+            z407_audio_is_default: true,
+        };
+        let warnings = state.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("AUX 3.5 mm"));
+    }
+
+    #[test]
+    fn warns_when_bluetooth_source_has_no_audio_device() {
+        let mut state = ready_state();
+        state.input = Some(InputSource::Bluetooth);
+        state.audio_route = AudioRoute::default();
+        let warnings = state.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("no Z407 audio device"));
+    }
+
+    #[test]
+    fn warns_when_another_output_is_selected() {
+        let mut state = ready_state();
+        state.input = Some(InputSource::Bluetooth);
+        state.audio_route = AudioRoute {
+            default_output_name: Some("MacBook Pro Speakers".to_string()),
+            default_transport: Some("Built-in".to_string()),
+            z407_audio_connected: true,
+            z407_audio_is_default: false,
+        };
+        let warnings = state.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("MacBook Pro Speakers"));
     }
 }

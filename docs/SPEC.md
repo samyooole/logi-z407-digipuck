@@ -2,9 +2,10 @@
 
 ## Status
 
-This document defines the product and technical plan for the digipuck app. The
-repository contains a bootstrap GPUI window with a static state model. It does
-not contain a Bluetooth worker yet.
+This document defines the product and technical plan for the digipuck app.
+Milestones M0 to M3 are implemented: the GPUI window, BLE worker, dial puck,
+state visuals, CoreAudio route reader, mismatch warnings, pairing help,
+floating pin control, and keyboard controls.
 
 The bootstrap pins `gpui = "=0.2.2"` with the `runtime_shaders` feature. The
 installed Rust 1.96 toolchain cannot build GPUI 0.3, and this machine has no

@@ -14,8 +14,14 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::Instant;
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--audio") {
+        println!("{:#?}", logi_z407_digipuck::audio::current_route());
+        return;
+    }
+
     let mut commands = Vec::new();
-    for argument in std::env::args().skip(1) {
+    for argument in arguments {
         match Command::from_name(&argument) {
             Some(command) => commands.push(command),
             None => {

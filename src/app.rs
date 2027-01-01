@@ -3,11 +3,13 @@
 use std::collections::VecDeque;
 
 use gpui::{
-    Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
-    PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta, ScrollWheelEvent, Window, canvas, div,
-    point, prelude::*, px, rgb,
+    Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta,
+    ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, rgb,
 };
+use logi_z407_digipuck::audio::spawn_audio_watcher;
 use logi_z407_digipuck::ble::{WorkerEvent, WorkerIntent, spawn_worker};
+use logi_z407_digipuck::macos;
 use logi_z407_digipuck::protocol::{Command, InputSource};
 use logi_z407_digipuck::state::{ConnectionState, Level, SpeakerState};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -53,13 +55,17 @@ pub struct DigipuckApp {
     dial_mode: DialMode,
     dial_drag: Option<DialDrag>,
     scroll_remainder: f32,
+    focus_handle: FocusHandle,
+    pinned: bool,
+    applied_initial_pin: bool,
 }
 
 impl DigipuckApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (intent_tx, intent_rx) = unbounded_channel();
         let (event_tx, mut event_rx) = unbounded_channel();
-        spawn_worker(intent_rx, event_tx);
+        spawn_worker(intent_rx, event_tx.clone());
+        spawn_audio_watcher(event_tx);
 
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_rx.recv().await {
@@ -79,7 +85,14 @@ impl DigipuckApp {
             dial_mode: DialMode::Volume,
             dial_drag: None,
             scroll_remainder: 0.0,
+            focus_handle: cx.focus_handle(),
+            pinned: true,
+            applied_initial_pin: false,
         }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
     }
 
     fn handle_event(&mut self, event: WorkerEvent) {
@@ -190,6 +203,50 @@ impl DigipuckApp {
         );
         cx.notify();
     }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.connection != ConnectionState::Ready {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "up" | "right" => self.send_dial_steps(self.dial_mode, 1),
+            "down" | "left" => self.send_dial_steps(self.dial_mode, -1),
+            "space" => self.send_command(Command::PlayPause),
+            "tab" => {
+                self.dial_mode = match self.dial_mode {
+                    DialMode::Volume => DialMode::Bass,
+                    DialMode::Bass => DialMode::Volume,
+                }
+            }
+            "1" => self.send_command(Command::InputBluetooth),
+            "2" => self.send_command(Command::InputAux),
+            "3" => self.send_command(Command::InputUsb),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn on_pin_toggle(&mut self, _event: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.pinned = !self.pinned;
+        macos::set_window_floating(self.pinned);
+        self.push_log(if self.pinned {
+            "Window pinned above other windows".to_string()
+        } else {
+            "Window pin disabled".to_string()
+        });
+        cx.notify();
+    }
+
+    fn on_open_bluetooth(
+        &mut self,
+        _event: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        macos::open_bluetooth_settings();
+        self.push_log("Opened macOS Bluetooth settings".to_string());
+        cx.notify();
+    }
 }
 
 fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
@@ -287,6 +344,38 @@ fn mode_button(
             },
         ));
     button
+}
+
+fn pin_button(cx: &mut Context<DigipuckApp>, pinned: bool) -> impl IntoElement {
+    div()
+        .id("pin_toggle")
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(if pinned { rgb(0x39d98a) } else { rgb(0x2a3140) })
+        .bg(if pinned { rgb(0x17352b) } else { rgb(0x1b2230) })
+        .hover(|style| style.bg(rgb(0x263044)))
+        .child(if pinned { "Pin: On" } else { "Pin: Off" })
+        .on_click(cx.listener(DigipuckApp::on_pin_toggle))
+}
+
+fn bluetooth_button(cx: &mut Context<DigipuckApp>) -> impl IntoElement {
+    div()
+        .id("open_bluetooth")
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(0x2a3140))
+        .bg(rgb(0x1b2230))
+        .hover(|style| style.bg(rgb(0x263044)))
+        .child("Open Bluetooth settings")
+        .on_click(cx.listener(DigipuckApp::on_open_bluetooth))
 }
 
 fn level_block(title: &'static str, level: Level) -> impl IntoElement {
@@ -608,9 +697,14 @@ fn paint_puck(
 
 impl Render for DigipuckApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.applied_initial_pin {
+            self.applied_initial_pin = true;
+            macos::set_window_floating(self.pinned);
+        }
         let connection = self.state.connection;
         let ready = connection == ConnectionState::Ready;
         let dial_mode = self.dial_mode;
+        let pinned = self.pinned;
         let volume = self.state.volume;
         let bass = self.state.bass;
         let input = self.state.input;
@@ -620,11 +714,9 @@ impl Render for DigipuckApp {
         let pending_input_label = pending_input
             .map(|input| format!(" (switching to {})", input.label()))
             .unwrap_or_default();
-        let audio_label = self
-            .state
-            .audio_route
-            .map(|input| input.label())
-            .unwrap_or("Not checked yet");
+        let audio_output_label = self.state.audio_route.default_label();
+        let z407_audio_label = self.state.audio_route.z407_label();
+        let warnings = self.state.warnings();
         let last = self.state.last_command.unwrap_or("None");
         let detail = self
             .state
@@ -794,7 +886,9 @@ impl Render for DigipuckApp {
                 "Dial: Bass",
                 DialMode::Bass,
                 dial_mode == DialMode::Bass,
-            ));
+            ))
+            .child(pin_button(cx, pinned))
+            .child(bluetooth_button(cx));
 
         let puck = div()
             .id("dial")
@@ -866,6 +960,8 @@ impl Render for DigipuckApp {
             .bg(rgb(0x0b0d12))
             .text_color(rgb(0xf5f7fa))
             .p_5()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 div()
                     .flex()
@@ -891,6 +987,24 @@ impl Render for DigipuckApp {
                         detail
                     })),
             )
+            .when(!warnings.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .rounded_md()
+                        .bg(rgb(0x3a2c12))
+                        .border_1()
+                        .border_color(rgb(0xffb020))
+                        .children(
+                            warnings
+                                .into_iter()
+                                .map(|warning| div().text_color(rgb(0xffe0a3)).child(warning)),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -904,10 +1018,10 @@ impl Render for DigipuckApp {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .w(px(160.0))
+                            .w(px(180.0))
                             .child(mode_row)
                             .child(div().text_xs().text_color(rgb(0x9aa7bd)).child(
-                                "Drag the puck up or down. Click to play or pause. Scroll to step.",
+                                "Drag the puck up or down. Click to play or pause. Scroll to step. Keys: arrows step, Tab switches dial, Space plays, 1/2/3 selects input.",
                             )),
                     ),
             )
@@ -930,7 +1044,8 @@ impl Render for DigipuckApp {
                     .border_1()
                     .border_color(rgb(0x2a3140))
                     .child(div().child(format!("Input: {input_label}{pending_input_label}")))
-                    .child(div().child(format!("Audio route: {audio_label}")))
+                    .child(div().child(format!("Audio output: {audio_output_label}")))
+                    .child(div().child(format!("Z407 audio: {z407_audio_label}")))
                     .child(div().child(format!("Last command: {last}"))),
             )
             .child(
