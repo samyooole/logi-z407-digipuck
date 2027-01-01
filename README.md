@@ -33,9 +33,23 @@ device limit from response bytes yet.
 
 ## Run
 
+From source:
+
 ```
 cargo run
 ```
+
+From a release build, download the macOS zip, open `Logi Z407 Digipuck.app`, and
+allow it in System Settings if macOS blocks the unsigned app. The bundle is
+ad-hoc signed. If macOS shows the developer warning, right-click the app and
+choose Open. To build the bundle locally:
+
+```
+./scripts/package-macos.sh
+```
+
+The script builds a release binary, creates `dist/Logi Z407 Digipuck.app`,
+signs it ad hoc, and writes a zip next to it.
 
 macOS asks for Bluetooth permission for the terminal during development. A
 packaged application needs `NSBluetoothAlwaysUsageDescription` in its
