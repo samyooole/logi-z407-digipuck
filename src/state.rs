@@ -30,7 +30,7 @@ impl ConnectionState {
             Self::RemoteConnected => "Original remote is connected",
             Self::Connecting => "Connecting",
             Self::Handshaking => "Handshaking",
-            Self::Ready => "Connected",
+            Self::Ready => "In control of speaker",
             Self::Reconnecting => "Reconnecting",
             Self::Disconnected => "Disconnected",
             Self::NoBluetooth => "Bluetooth unavailable",

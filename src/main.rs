@@ -10,7 +10,7 @@ use crate::app::DigipuckApp;
 
 fn main() {
     Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(560.0), px(720.0)), cx);
+        let bounds = Bounds::centered(None, size(px(560.0), px(760.0)), cx);
         let _window = cx
             .open_window(
                 WindowOptions {

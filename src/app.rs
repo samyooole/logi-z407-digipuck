@@ -901,7 +901,10 @@ impl Render for DigipuckApp {
             DialMode::Volume => volume,
             DialMode::Bass => bass,
         };
-        let is_active = |target: InputSource| input == Some(target);
+        // The speaker does not report its source at connect time. Show
+        // Bluetooth as the default source until a status update says otherwise.
+        let display_input = input.unwrap_or(InputSource::Bluetooth);
+        let is_active = |target: InputSource| display_input == target;
         let is_pending = |target: InputSource| pending_input == Some(target);
 
         let source_selector = div()
@@ -1171,32 +1174,24 @@ impl Render for DigipuckApp {
                         div()
                             .flex()
                             .flex_row()
-                            .justify_between()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .size(px(9.0))
-                                            .rounded_full()
-                                            .bg(status_color(connection)),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(FONT_UI)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_lg()
-                                            .child(connection.label()),
-                                    )
-                                    .child(connection_button(cx, connection)),
+                                    .size(px(9.0))
+                                    .rounded_full()
+                                    .bg(status_color(connection)),
                             )
-                            .child(source_selector),
+                            .child(
+                                div()
+                                    .font_family(FONT_UI)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_lg()
+                                    .child(connection.label()),
+                            )
+                            .child(connection_button(cx, connection)),
                     )
+                    .child(source_selector)
                     .when(
                         !detail.is_empty() && connection != ConnectionState::Ready,
                         |this| {
